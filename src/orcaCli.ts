@@ -1386,8 +1386,11 @@ export function createOrcaCliAdapter(): OrcaCliAdapter {
 
     async focusSession(session: LiveSession): Promise<{ ok: boolean; message?: string }> {
       if (session.environment) {
-        // This window shows this machine's workspaces; the session lives in the paired server's Orca.
-        return { ok: false, message: `这个对话在远程机器「${session.environment}」上，请在那台机器的 Orca 里打开「${session.title}」` }
+        // Reached only when its row could not be found in this window's sidebar.
+        return {
+          ok: false,
+          message: `没在 Orca 窗口里找到「${session.title}」（远程机器 ${session.environment}），展开左侧那台机器的工作区后再点一次`
+        }
       }
       if (session.botName) {
         const res = await this.focusBotChat(session.botName, session.id)

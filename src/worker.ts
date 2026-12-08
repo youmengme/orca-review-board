@@ -292,7 +292,14 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (refreshedAt === 0) await serial(() => refreshInternal(false))
     const session = liveSessions.find((s) => s.id === id)
     if (!session) return { ok: false, message: '该对话已关闭或不存在' }
-    if (session.environment) return cli.focusSession(session)
+    if (session.environment) {
+      // Plugin host APIs only see this machine's workspaces, but Orca's window lists the paired server's
+      // conversations in its sidebar too: find the row by title and click it, as for local chats.
+      const tabFocus = await cli.focusNativeChatTab(session.title)
+      if (tabFocus.ok) return { ok: true }
+      orca.log(`remote focus (${session.environment}/${session.title}): ${tabFocus.error || 'not found'}`)
+      return cli.focusSession(session)
+    }
     // Never auto-complete on open: card stays in Review until user replies or confirms done.
     if (session.botName) {
       const botFocused = await cli.focusBotChat(session.botName, session.id)
