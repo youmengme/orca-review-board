@@ -12,6 +12,8 @@ import {
   Heading,
   IconButton,
   Input,
+  List,
+  ListItem,
   Markdown,
   plugin,
   read,
@@ -376,24 +378,26 @@ function WorkingCardView({ card }: { card: ReviewCard }) {
         : card.activeChildCount > 0
           ? `进行中 / ${card.activeChildCount} 子任务`
           : reviewerTag ?? '进行中'
+  // The whole row opens the conversation; there is nothing else to do with a running one.
   return (
-    <Box direction="column" gap="xs" padding="sm" border radius="md" background="muted">
-      <Row justify="between" align="center" gap="xs">
-        <Text weight="medium" truncate>
-          {card.title}
-        </Text>
-        <Badge tone="accent">{statusLabel}</Badge>
-      </Row>
-      <Row justify="between" align="center" gap="xs" wrap>
-        <Text size="xs" muted>
-          {card.workspace} / {agentLabel(card.agent)}
-          {card.updatedAt > 0 ? ' / ' : ''}
-          {card.updatedAt > 0 ? <RelativeTime at={card.updatedAt} muted /> : null}
-        </Text>
-        <Button size="xs" variant="ghost" icon="open-external" disabled={isBusy} onPress={() => handleOpen(card.id)}>
-          去查看
-        </Button>
-      </Row>
+    <Box border radius="md" background="muted">
+      <List label={card.title}>
+        <ListItem disabled={isBusy} onPress={() => handleOpen(card.id)}>
+          <Box direction="column" gap="xs">
+            <Row justify="between" align="center" gap="xs">
+              <Text weight="medium" truncate>
+                {card.title}
+              </Text>
+              <Badge tone="accent">{statusLabel}</Badge>
+            </Row>
+            <Text size="xs" muted>
+              {card.workspace} / {agentLabel(card.agent)}
+              {card.updatedAt > 0 ? ' / ' : ''}
+              {card.updatedAt > 0 ? <RelativeTime at={card.updatedAt} muted /> : null}
+            </Text>
+          </Box>
+        </ListItem>
+      </List>
     </Box>
   )
 }
