@@ -295,7 +295,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (session.environment) {
       // Plugin host APIs only see this machine's workspaces, but Orca's window lists the paired server's
       // conversations in its sidebar too: find the row by title and click it, as for local chats.
-      const tabFocus = await cli.focusNativeChatTab(session.title)
+      const tabFocus = await cli.focusNativeChatTab(session.title, { exact: { lastReply: session.lastAssistantMessage } })
       if (tabFocus.ok) return { ok: true }
       orca.log(`remote focus (${session.environment}/${session.title}): ${tabFocus.error || 'not found'}`)
       return cli.focusSession(session)

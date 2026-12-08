@@ -8,6 +8,12 @@ import type { LiveSession, RawAgentState } from './protocol'
 
 export interface FocusNativeChatOptions {
   initialDelayMs?: number
+  /**
+   * Click only a sidebar row that is this conversation beyond doubt: its title, and when given its last
+   * reply (rows read `<state> <title> - <reply…>`). Rows carry no session id, so when more than one row
+   * still fits nothing is clicked.
+   */
+  exact?: { lastReply?: string }
 }
 
 export interface OrcaCliAdapter {
@@ -248,6 +254,24 @@ export function findChatElementsInTree(
   pushAll(shortSidebarMatches8, 'sidebar')
   pushAll(shortSidebarBareMatches8, 'sidebar')
   return ordered
+}
+
+/** Text compared on letters and digits only: rows show the reply on one line, markup kept, maybe cut short. */
+function comparable(text: string): string {
+  return text.replace(/[\s\p{P}\p{S}]+/gu, '').toLowerCase()
+}
+
+/** The sidebar rows of `findChatElementsInTree` whose label also shows the start of `lastReply`. */
+export function findExactSidebarRows(treeText: string, title: string, lastReply?: string): number[] {
+  const rows = findChatElementsInTree(treeText, title).filter((hit) => hit.via === 'sidebar')
+  const reply = comparable(lastReply ?? '').slice(0, 16)
+  if (!reply) return rows.map((hit) => hit.index)
+  const labels = new Map<number, string>()
+  for (const line of treeText.split(/\r?\n/)) {
+    const row = line.match(/^\s*(\d+)\s+outline row\s+(.+)$/)
+    if (row) labels.set(Number(row[1]), comparable(row[2]))
+  }
+  return rows.map((hit) => hit.index).filter((index) => labels.get(index)?.includes(reply))
 }
 
 export function findChatElementInTree(
@@ -1141,7 +1165,12 @@ export function createOrcaCliAdapter(): OrcaCliAdapter {
         return { ok: false, error: snap.error || '无法读取 Orca 窗口元素' }
       }
       const treeText = (snap.result as { snapshot?: { treeText?: string } } | null)?.snapshot?.treeText || ''
-      const hits = findChatElementsInTree(treeText, clean)
+      let hits = findChatElementsInTree(treeText, clean)
+      if (options?.exact) {
+        const rows = findExactSidebarRows(treeText, clean, options.exact.lastReply)
+        if (rows.length > 1) return { ok: false, error: `窗口里有 ${rows.length} 个同名对话，分不出是哪一个` }
+        hits = rows.map((index) => ({ index, via: 'sidebar' as const }))
+      }
       if (hits.length === 0) continue
 
       let retryOnNextAttempt = false
@@ -1389,7 +1418,7 @@ export function createOrcaCliAdapter(): OrcaCliAdapter {
         // Reached only when its row could not be found in this window's sidebar.
         return {
           ok: false,
-          message: `没在 Orca 窗口里找到「${session.title}」（远程机器 ${session.environment}），展开左侧那台机器的工作区后再点一次`
+          message: `没能在 Orca 窗口里确定「${session.title}」（远程机器 ${session.environment}）：左侧没展开那台机器的工作区，或者有同名对话。请在左侧直接点开它`
         }
       }
       if (session.botName) {

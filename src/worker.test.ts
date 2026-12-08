@@ -274,8 +274,9 @@ test('remote sessions: host selectors, ids that keep the host, and open clicks t
   const cli = makeMockCli({ list: [remote] })
   cli.focusSession = async (s) => ({ ok: false, message: `remote:${s.environment}` })
   let tabFound = false
-  cli.focusNativeChatTab = async (title) => {
+  cli.focusNativeChatTab = async (title, options) => {
     cli.focusedTabs.push(title)
+    cli.focusedTabOptions.push(options)
     return tabFound ? { ok: true, via: 'sidebar' } : { ok: false, error: 'not found' }
   }
   workerModule.__setCliAdapterForTests(cli)
@@ -292,4 +293,17 @@ test('remote sessions: host selectors, ids that keep the host, and open clicks t
   const clicked = (await worker.request('card.open', { id })) as { ok: boolean; message?: string }
   assert.equal(clicked.ok, true)
   assert.deepEqual(cli.focusedTabs, ['远程对话', '远程对话'])
+  assert.deepEqual(cli.focusedTabOptions.at(-1), { exact: { lastReply: '好了' } })
+})
+
+test('remote rows: same title is told apart by the reply, and still-ambiguous rows are not clicked', async () => {
+  const { findExactSidebarRows } = await import('./orcaCli')
+  const tree = [
+    '\t\t116 outline row 完成 RouteOS - **已完成** - 删除旧 `VPN1–VPN21`（zxy 21 条）',
+    '\t\t140 outline row 完成 RouteOS - 已核对路由表，没有需要改的',
+    '\t\t150 outline row 完成 RouteOS - 已核对路由表，没有需要改的'
+  ].join('\n')
+  assert.deepEqual(findExactSidebarRows(tree, 'RouteOS', '**已完成**\n- 删除旧 `VPN1–VPN21`（zxy 21 条）及其关联对象'), [116])
+  assert.deepEqual(findExactSidebarRows(tree, 'RouteOS', '已核对路由表，没有需要改的。'), [140, 150])
+  assert.deepEqual(findExactSidebarRows(tree, 'RouteOS', '完全不同的回复'), [])
 })
