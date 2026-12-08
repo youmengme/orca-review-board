@@ -240,3 +240,45 @@ test('status bar command opens the board panel, and toggles the right sidebar wh
   assert.deepEqual(host2.callsOf('commands.run'), [{ action: 'sidebar.right.toggle' }])
   assert.equal(worker2.refusals.length, 0)
 })
+
+test('remote sessions: host selectors, ids that keep the host, and open explains where the chat lives', async () => {
+  const { remoteEnvironments, remoteSessionId, splitSessionId } = await import('./orcaCli')
+  assert.deepEqual(
+    remoteEnvironments({
+      omittedHostSelectors: [
+        { hostId: 'runtime:a', selector: '--environment 100.67.211.3' },
+        { hostId: 'runtime:b', selector: '--environment instabox-tailscale' },
+        { hostId: 'ssh:x', selector: '--host ssh:x' }
+      ]
+    }),
+    ['100.67.211.3', 'instabox-tailscale']
+  )
+  const id = remoteSessionId('100.67.211.3', 'ABC-1')
+  assert.deepEqual(splitSessionId(id), { environment: '100.67.211.3', sessionId: 'abc-1' })
+  assert.deepEqual(splitSessionId('local-1'), { environment: null, sessionId: 'local-1' })
+
+  const remote: LiveSession = {
+    id,
+    kind: 'chat',
+    agent: 'codex',
+    rawState: 'done',
+    worktreeId: '100.67.211.3::wt',
+    workspace: '100.67.211.3 · main',
+    repo: 'main',
+    paneKey: 'p',
+    title: '远程对话',
+    lastAssistantMessage: '好了',
+    updatedAt: Date.now(),
+    environment: '100.67.211.3'
+  }
+  const cli = makeMockCli({ list: [remote] })
+  cli.focusSession = async (s) => ({ ok: false, message: `remote:${s.environment}` })
+  workerModule.__setCliAdapterForTests(cli)
+  const host = mockHost({ results: { 'workspace.list': { workspaces: [], truncated: false } } })
+  const worker = await mountWorker(workerModule, { host })
+  await worker.request('board.get', { refresh: true })
+  const opened = (await worker.request('card.open', { id })) as { ok: boolean; message?: string }
+  assert.equal(opened.ok, false)
+  assert.equal(opened.message, 'remote:100.67.211.3')
+  assert.equal(host.callsOf('workspace.open').length, 0)
+})

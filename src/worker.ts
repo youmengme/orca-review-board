@@ -292,6 +292,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (refreshedAt === 0) await serial(() => refreshInternal(false))
     const session = liveSessions.find((s) => s.id === id)
     if (!session) return { ok: false, message: '该对话已关闭或不存在' }
+    if (session.environment) return cli.focusSession(session)
     // Never auto-complete on open: card stays in Review until user replies or confirms done.
     if (session.botName) {
       const botFocused = await cli.focusBotChat(session.botName, session.id)

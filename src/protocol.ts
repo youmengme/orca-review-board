@@ -19,6 +19,8 @@ export interface LiveSession {
   activeChildCount?: number
   /** True when this session is a dispatched subordinate worker whose coordinator session is still live. */
   hasLiveParent?: boolean
+  /** Saved paired Orca server (`--environment`) the session runs on; unset for this machine. */
+  environment?: string
   /** Bot name when this session belongs to an Orca Bot (from worktree ps `bot` / `repo === 'Bots'`). */
   botName?: string
   /** Activity/tab title reported by Orca worktree ps (may differ from conversationName on Bot home chats). */

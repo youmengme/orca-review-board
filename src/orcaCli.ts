@@ -25,6 +25,9 @@ export interface OrcaCliAdapter {
 }
 
 const ORCA_BUNDLE_ID = 'com.stablyai.orca'
+/** A paired server answers over the network; a slow one must not hold up the board. */
+const REMOTE_TIMEOUT_MS = 10_000
+const REMOTE_RETRY_MS = 10 * 60_000
 /** The manifest's `id`; the installed plugin key is `<publisher>.<id>`. */
 const PLUGIN_ID = 'review-board'
 
@@ -270,6 +273,36 @@ type RawAgentRow = {
   title?: string | null
   lastAssistantMessage?: string | null
   updatedAt?: number | null
+}
+
+type RawHostScope = { omittedHostSelectors?: { hostId?: string; selector?: string }[] }
+
+/** Remote sessions carry their host in the id, so records of two machines never collide. */
+const REMOTE_PREFIX = 'remote:'
+
+export function remoteSessionId(environment: string, orcaSessionId: string): string {
+  return `${REMOTE_PREFIX}${environment}::${bareSessionId(orcaSessionId)}`
+}
+
+/** The environment and the session id on that host; `environment` is null for this machine. */
+export function splitSessionId(id: string): { environment: string | null; sessionId: string } {
+  if (!id.startsWith(REMOTE_PREFIX)) return { environment: null, sessionId: id }
+  const rest = id.slice(REMOTE_PREFIX.length)
+  const cut = rest.lastIndexOf('::')
+  return cut < 0 ? { environment: null, sessionId: id } : { environment: rest.slice(0, cut), sessionId: rest.slice(cut + 2) }
+}
+
+/** `--environment 100.67.211.3` from `hostScope.omittedHostSelectors`, as the selector alone. */
+export function remoteEnvironments(scope: RawHostScope | null | undefined): string[] {
+  const names = (scope?.omittedHostSelectors ?? [])
+    .map((entry) => /^--environment\s+(.+)$/.exec((entry.selector ?? '').trim())?.[1]?.trim())
+    .filter((name): name is string => Boolean(name))
+  return [...new Set(names)]
+}
+
+/** `--environment <name>` for a session on another host, nothing for this machine. */
+function hostArgs(environment: string | null | undefined): string[] {
+  return environment ? ['--environment', environment] : []
 }
 
 type RawTerminalRow = {
@@ -1167,6 +1200,54 @@ export function createOrcaCliAdapter(): OrcaCliAdapter {
     return { ok: true, parsed: null }
   }
 
+  /** Hosts that cannot list agents (an older Orca) are asked again only after a while. */
+  const remoteSkipUntil = new Map<string, number>()
+
+  /**
+   * Agents on paired Orca servers: `agent list` on this machine names those hosts but does not list them.
+   * Only the plain list is read there (no orchestration or worktree hierarchy); a host that fails is skipped.
+   */
+  async function listRemoteSessions(environments: string[]): Promise<LiveSession[]> {
+    const now = Date.now()
+    const asked = environments.filter((environment) => (remoteSkipUntil.get(environment) ?? 0) <= now)
+    const listed = await Promise.all(
+      asked.map(async (environment) => ({
+        environment,
+        res: await runOrcaJson(['agent', 'list', '--json', ...hostArgs(environment)], REMOTE_TIMEOUT_MS)
+      }))
+    )
+    const sessions: LiveSession[] = []
+    for (const { environment, res } of listed) {
+      if (!res.ok) {
+        // Unreachable or too old: try again later instead of slowing every poll down.
+        remoteSkipUntil.set(environment, now + REMOTE_RETRY_MS)
+        continue
+      }
+      const rows = ((res.result as { agents?: RawAgentRow[] } | null)?.agents ?? []) as RawAgentRow[]
+      for (const row of rows) {
+        if (!row.orcaSessionId) continue
+        const workspace = row.workspace || '未分组工作区'
+        sessions.push({
+          id: remoteSessionId(environment, row.orcaSessionId),
+          kind: row.kind === 'terminal' ? 'terminal' : 'chat',
+          agent: row.agent || 'agent',
+          rawState: normalizeState(row.state),
+          worktreeId: row.worktreeId ? `${environment}::${row.worktreeId}` : '',
+          workspace: `${environment} · ${workspace}`,
+          repo: row.repo || '',
+          paneKey: row.paneKey || '',
+          title: (row.title || '').trim() || workspace || '未命名对话',
+          lastAssistantMessage: (row.lastAssistantMessage || '').trim(),
+          updatedAt: typeof row.updatedAt === 'number' && Number.isFinite(row.updatedAt) ? row.updatedAt : 0,
+          activeChildCount: 0,
+          hasLiveParent: false,
+          environment
+        })
+      }
+    }
+    return sessions
+  }
+
   return {
     async listSessions(): Promise<LiveSession[]> {
       const [listRes, psRes, inboxResInitial, workersRes, runsRes] = await Promise.all([
@@ -1267,10 +1348,14 @@ export function createOrcaCliAdapter(): OrcaCliAdapter {
         }
       }
 
-      if (launchDelegations.size === 0) {
-        return initialEnriched
-      }
-      return applyWorktreeHierarchy(sessions, worktrees, inboxMessages, nowMs, workers, runs, launchDelegations)
+      const local =
+        launchDelegations.size === 0
+          ? initialEnriched
+          : applyWorktreeHierarchy(sessions, worktrees, inboxMessages, nowMs, workers, runs, launchDelegations)
+      const remote = await listRemoteSessions(
+        remoteEnvironments((listRes.result as { hostScope?: RawHostScope } | null)?.hostScope)
+      )
+      return [...local, ...remote]
     },
 
     async focusBotChat(botName: string, sessionId: string): Promise<{ ok: boolean; error?: string }> {
@@ -1300,6 +1385,10 @@ export function createOrcaCliAdapter(): OrcaCliAdapter {
     },
 
     async focusSession(session: LiveSession): Promise<{ ok: boolean; message?: string }> {
+      if (session.environment) {
+        // This window shows this machine's workspaces; the session lives in the paired server's Orca.
+        return { ok: false, message: `这个对话在远程机器「${session.environment}」上，请在那台机器的 Orca 里打开「${session.title}」` }
+      }
       if (session.botName) {
         const res = await this.focusBotChat(session.botName, session.id)
         if (res.ok) return { ok: true }
@@ -1346,7 +1435,15 @@ export function createOrcaCliAdapter(): OrcaCliAdapter {
         return { ok: false, message: '终端类智能体请点击「去查看」后在终端中回复' }
       }
       const res = await runOrcaJson(
-        ['agent', 'send', '--json', '--id', formatSessionRef(session.id), `--text=${body}`],
+        [
+          'agent',
+          'send',
+          '--json',
+          '--id',
+          formatSessionRef(splitSessionId(session.id).sessionId),
+          `--text=${body}`,
+          ...hostArgs(session.environment)
+        ],
         20000
       )
       if (!res.ok) {
@@ -1356,7 +1453,17 @@ export function createOrcaCliAdapter(): OrcaCliAdapter {
     },
 
     async readLatestReply(sessionId: string): Promise<{ ok: boolean; text: string; error?: string }> {
-      const res = await runOrcaJson(['agent', 'read', '--json', '--id', formatSessionRef(sessionId), '--limit', '100'])
+      const target = splitSessionId(sessionId)
+      const res = await runOrcaJson([
+        'agent',
+        'read',
+        '--json',
+        '--id',
+        formatSessionRef(target.sessionId),
+        '--limit',
+        '100',
+        ...hostArgs(target.environment)
+      ])
       if (!res.ok) {
         return { ok: false, text: '', error: res.error || '读取对话记录失败' }
       }
